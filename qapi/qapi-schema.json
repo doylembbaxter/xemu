@@ -77,3 +77,4 @@
 { 'include': 'cxl.json' }
 { 'include': 'uefi.json' }
 { 'include': 'xemu.json' }
+{ 'include': 'xemu-input.json' }

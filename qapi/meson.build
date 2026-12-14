@@ -70,6 +70,7 @@ if have_system
     'tpm',
     'uefi',
     'xemu',
+    'xemu-input',
   ]
 endif
 if have_system or have_tools

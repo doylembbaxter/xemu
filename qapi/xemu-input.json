@@ -1,0 +1,137 @@
+# -*- Mode: Python -*-
+# vim: filetype=python
+#
+##
+# =========================================
+# xemu virtual QMP XID gamepad commands
+# =========================================
+##
+
+##
+# @XemuGamepadAnalog:
+#
+# Analog button pressures (0..255) for an Xbox XID gamepad.
+#
+# @a: A button pressure (0..255).
+#
+# @b: B button pressure (0..255).
+#
+# @x: X button pressure (0..255).
+#
+# @y: Y button pressure (0..255).
+#
+# @black: Black button pressure (0..255).
+#
+# @white: White button pressure (0..255).
+#
+# @l: Left trigger pressure (0..255).
+#
+# @r: Right trigger pressure (0..255).
+#
+# Since: 10.2
+##
+{ 'struct': 'XemuGamepadAnalog',
+  'data': { '*a': 'int',
+            '*b': 'int',
+            '*x': 'int',
+            '*y': 'int',
+            '*black': 'int',
+            '*white': 'int',
+            '*l': 'int',
+            '*r': 'int' } }
+
+##
+# @XemuGamepadAxes:
+#
+# Signed 16-bit thumbstick axes (-32768..32767).
+#
+# @lx: Left stick X axis.
+#
+# @ly: Left stick Y axis.
+#
+# @rx: Right stick X axis.
+#
+# @ry: Right stick Y axis.
+#
+# Since: 10.2
+##
+{ 'struct': 'XemuGamepadAxes',
+  'data': { '*lx': 'int',
+            '*ly': 'int',
+            '*rx': 'int',
+            '*ry': 'int' } }
+
+##
+# @XemuGamepadPortStatus:
+#
+# Current binding and QMP override state for an Xbox controller port.
+#
+# @port: 1-based Xbox controller port (1..4).
+#
+# @bound: Whether a controller is bound to this port.
+#
+# @driver: Bound USB XID driver name.
+#
+# @device-name: Human-readable bound input device name.
+#
+# @qmp-active: Whether a QMP override is currently active.
+#
+# @buttons: Active QMP digital button bitmask.
+#
+# Since: 10.2
+##
+{ 'struct': 'XemuGamepadPortStatus',
+  'data': { 'port': 'int',
+            'bound': 'bool',
+            'driver': 'str',
+            'device-name': 'str',
+            'qmp-active': 'bool',
+            'buttons': 'int' } }
+
+##
+# @xemu-input-set-state:
+#
+# Set virtual Xbox XID gamepad input state on a controller port.
+#
+# @port: 1-based controller port (1..4, default 1).
+#
+# @buttons: Xbox XID digital button bitmask (wButtons).
+#
+# @analog: Optional analog button/trigger pressures (0..255).
+#
+# @axes: Optional thumbstick axes (-32768..32767).
+#
+# @duration-ms: Optional auto-release duration in guest virtual ms.
+#
+# Since: 10.2
+##
+{ 'command': 'xemu-input-set-state',
+  'data': { '*port': 'int',
+            '*buttons': 'int',
+            '*analog': 'XemuGamepadAnalog',
+            '*axes': 'XemuGamepadAxes',
+            '*duration-ms': 'int' } }
+
+##
+# @xemu-input-reset:
+#
+# Clear QMP gamepad override(s) back to neutral.
+#
+# @port: Optional 1-based port (1..4); resets all ports if omitted.
+#
+# Since: 10.2
+##
+{ 'command': 'xemu-input-reset',
+  'data': { '*port': 'int' } }
+
+##
+# @xemu-query-input:
+#
+# Query binding and QMP override state across all 4 controller ports.
+#
+# Returns: List of @XemuGamepadPortStatus entries for ports 1..4.
+#
+# Since: 10.2
+##
+{ 'command': 'xemu-query-input',
+  'returns': ['XemuGamepadPortStatus'] }
