@@ -150,10 +150,18 @@ void NotificationManager::DrawNotification(float t, const char *msg)
 
 void xemu_queue_notification(const char *msg)
 {
+    if (g_config.display.headless) {
+        fprintf(stderr, "xemu: %s\n", msg);
+        return;
+    }
     notification_manager.QueueNotification(msg);
 }
 
 void xemu_queue_error_message(const char *msg)
 {
+    if (g_config.display.headless) {
+        fprintf(stderr, "xemu error: %s\n", msg);
+        return;
+    }
     notification_manager.QueueError(msg);
 }

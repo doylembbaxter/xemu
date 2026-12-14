@@ -159,6 +159,11 @@ void xemu_hud_init(SDL_Window* window, void* sdl_gl_context)
     first_boot_window.is_open = g_config.general.show_welcome;
 }
 
+void xemu_hud_init_headless(void)
+{
+    InitFramebufferShader();
+}
+
 void xemu_hud_cleanup(void)
 {
     ImGui_ImplOpenGL3_Shutdown();

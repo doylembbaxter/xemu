@@ -437,6 +437,13 @@ enum tex_item_names {
     obj_xmu
 };
 
+void InitFramebufferShader(void)
+{
+    if (!g_framebuffer_shader) {
+        g_framebuffer_shader = NewDecalShader(ShaderType::BlitGamma);
+    }
+}
+
 void InitCustomRendering(void)
 {
     glActiveTexture(GL_TEXTURE0);

@@ -224,6 +224,9 @@ input:
           default: false
 
 display:
+  headless:
+    type: bool
+    default: false
   renderer:
     type: enum
     values: ["NULL", OPENGL, VULKAN]
