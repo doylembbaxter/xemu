@@ -25,6 +25,7 @@
 #include "monitor/qdev.h"
 #include "qobject/qdict.h"
 #include "qemu/option.h"
+#include "qemu/thread.h"
 #include "qemu/timer.h"
 #include "qemu/config-file.h"
 
@@ -91,6 +92,120 @@ ControllerState *bound_controllers[4] = { NULL, NULL, NULL, NULL };
 const char *bound_drivers[4] = { DRIVER_DUKE, DRIVER_DUKE, DRIVER_DUKE,
                                  DRIVER_DUKE };
 int test_mode;
+
+static QemuMutex qmp_pad_mutex;
+static bool qmp_pad_mutex_inited;
+static XemuQmpPadState qmp_pad_overrides[4];
+static QEMUTimer *qmp_pad_timers[4];
+static ControllerState *qmp_virtual_controllers[4];
+static const char *qmp_virtual_names[4] = {
+    "QMP Virtual Gamepad 1",
+    "QMP Virtual Gamepad 2",
+    "QMP Virtual Gamepad 3",
+    "QMP Virtual Gamepad 4",
+};
+
+static void qmp_pad_ensure_init(void)
+{
+    if (!qmp_pad_mutex_inited) {
+        qemu_mutex_init(&qmp_pad_mutex);
+        qmp_pad_mutex_inited = true;
+    }
+}
+
+static void qmp_pad_release_cb(void *opaque)
+{
+    int port_index = (int)(uintptr_t)opaque;
+    xemu_input_qmp_reset(port_index);
+}
+
+static ControllerState *qmp_pad_get_or_create_virtual(int port_index)
+{
+    assert(port_index >= 0 && port_index < 4);
+    if (!qmp_virtual_controllers[port_index]) {
+        ControllerState *con = g_new0(ControllerState, 1);
+        con->type = INPUT_DEVICE_QMP;
+        con->name = qmp_virtual_names[port_index];
+        con->bound = -1;
+        con->peripheral_types[0] = PERIPHERAL_NONE;
+        con->peripheral_types[1] = PERIPHERAL_NONE;
+        QTAILQ_INSERT_TAIL(&available_controllers, con, entry);
+        qmp_virtual_controllers[port_index] = con;
+    }
+    return qmp_virtual_controllers[port_index];
+}
+
+void xemu_input_qmp_set_state(int port_index, const XemuQmpPadState *pad,
+                              int64_t duration_ms)
+{
+    assert(port_index >= 0 && port_index < 4);
+    qmp_pad_ensure_init();
+
+    if (!bound_controllers[port_index]) {
+        ControllerState *vcon = qmp_pad_get_or_create_virtual(port_index);
+        xemu_input_bind(port_index, vcon, 0);
+    }
+
+    qemu_mutex_lock(&qmp_pad_mutex);
+    qmp_pad_overrides[port_index] = *pad;
+    qmp_pad_overrides[port_index].active = true;
+    qemu_mutex_unlock(&qmp_pad_mutex);
+
+    if (bound_controllers[port_index]) {
+        bound_controllers[port_index]->last_input_updated_ts = 0;
+    }
+
+    if (duration_ms > 0) {
+        if (!qmp_pad_timers[port_index]) {
+            qmp_pad_timers[port_index] = timer_new_ms(
+                QEMU_CLOCK_VIRTUAL, qmp_pad_release_cb,
+                (void *)(uintptr_t)port_index);
+        }
+        timer_mod(qmp_pad_timers[port_index],
+                  qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) + duration_ms);
+    } else if (qmp_pad_timers[port_index]) {
+        timer_del(qmp_pad_timers[port_index]);
+    }
+}
+
+void xemu_input_qmp_reset(int port_index)
+{
+    qmp_pad_ensure_init();
+    int start = (port_index < 0) ? 0 : port_index;
+    int end = (port_index < 0) ? 3 : port_index;
+
+    for (int i = start; i <= end; i++) {
+        if (qmp_pad_timers[i]) {
+            timer_del(qmp_pad_timers[i]);
+        }
+    }
+
+    qemu_mutex_lock(&qmp_pad_mutex);
+    for (int i = start; i <= end; i++) {
+        memset(&qmp_pad_overrides[i], 0, sizeof(qmp_pad_overrides[i]));
+    }
+    qemu_mutex_unlock(&qmp_pad_mutex);
+
+    for (int i = start; i <= end; i++) {
+        if (bound_controllers[i]) {
+            bound_controllers[i]->last_input_updated_ts = 0;
+        }
+    }
+}
+
+bool xemu_input_qmp_get_state(int port_index, XemuQmpPadState *out)
+{
+    if (port_index < 0 || port_index >= 4 || !qmp_pad_mutex_inited) {
+        return false;
+    }
+    qemu_mutex_lock(&qmp_pad_mutex);
+    bool active = qmp_pad_overrides[port_index].active;
+    if (active && out) {
+        *out = qmp_pad_overrides[port_index];
+    }
+    qemu_mutex_unlock(&qmp_pad_mutex);
+    return active;
+}
 
 static const char **port_index_to_settings_key_map[] = {
     &g_config.input.bindings.port1,
@@ -319,6 +434,15 @@ void xemu_input_init(void)
     }
 
     QTAILQ_INSERT_TAIL(&available_controllers, new_con, entry);
+
+    qmp_pad_ensure_init();
+    for (int i = 0; i < 4; i++) {
+        const char *binding = *port_index_to_settings_key_map[i];
+        if (binding && strcmp(binding, "qmp") == 0 && !bound_controllers[i]) {
+            ControllerState *vcon = qmp_pad_get_or_create_virtual(i);
+            xemu_input_bind(i, vcon, 0);
+        }
+    }
 }
 
 int xemu_input_get_controller_default_bind_port(ControllerState *state, int start)
@@ -328,6 +452,8 @@ int xemu_input_get_controller_default_bind_port(ControllerState *state, int star
         SDL_GUIDToString(state->sdl_joystick_guid, guid, sizeof(guid));
     } else if (state->type == INPUT_DEVICE_SDL_KEYBOARD) {
         snprintf(guid, sizeof(guid), "keyboard");
+    } else if (state->type == INPUT_DEVICE_QMP) {
+        snprintf(guid, sizeof(guid), "qmp");
     }
 
     for (int i = start; i < 4; i++) {
@@ -506,6 +632,42 @@ void xemu_input_process_sdl_events(const SDL_Event *event)
 
 void xemu_input_update_controller(ControllerState *state)
 {
+    if (state->bound >= 0 && state->bound < 4) {
+        XemuQmpPadState qmp_pad;
+        if (xemu_input_qmp_get_state(state->bound, &qmp_pad)) {
+            state->buttons = 0;
+            if (qmp_pad.analog[0] > 0x1e) state->buttons |= CONTROLLER_BUTTON_A;
+            if (qmp_pad.analog[1] > 0x1e) state->buttons |= CONTROLLER_BUTTON_B;
+            if (qmp_pad.analog[2] > 0x1e) state->buttons |= CONTROLLER_BUTTON_X;
+            if (qmp_pad.analog[3] > 0x1e) state->buttons |= CONTROLLER_BUTTON_Y;
+            if (qmp_pad.analog[4] > 0x1e) state->buttons |= CONTROLLER_BUTTON_BLACK;
+            if (qmp_pad.analog[5] > 0x1e) state->buttons |= CONTROLLER_BUTTON_WHITE;
+            if (qmp_pad.buttons & 0x0001) state->buttons |= CONTROLLER_BUTTON_DPAD_UP;
+            if (qmp_pad.buttons & 0x0002) state->buttons |= CONTROLLER_BUTTON_DPAD_DOWN;
+            if (qmp_pad.buttons & 0x0004) state->buttons |= CONTROLLER_BUTTON_DPAD_LEFT;
+            if (qmp_pad.buttons & 0x0008) state->buttons |= CONTROLLER_BUTTON_DPAD_RIGHT;
+            if (qmp_pad.buttons & 0x0010) state->buttons |= CONTROLLER_BUTTON_START;
+            if (qmp_pad.buttons & 0x0020) state->buttons |= CONTROLLER_BUTTON_BACK;
+            if (qmp_pad.buttons & 0x0040) state->buttons |= CONTROLLER_BUTTON_LSTICK;
+            if (qmp_pad.buttons & 0x0080) state->buttons |= CONTROLLER_BUTTON_RSTICK;
+            state->axis[CONTROLLER_AXIS_LTRIG] = (int16_t)(qmp_pad.analog[6] << 7);
+            state->axis[CONTROLLER_AXIS_RTRIG] = (int16_t)(qmp_pad.analog[7] << 7);
+            state->axis[CONTROLLER_AXIS_LSTICK_X] = qmp_pad.axes[0];
+            state->axis[CONTROLLER_AXIS_LSTICK_Y] = qmp_pad.axes[1];
+            state->axis[CONTROLLER_AXIS_RSTICK_X] = qmp_pad.axes[2];
+            state->axis[CONTROLLER_AXIS_RSTICK_Y] = qmp_pad.axes[3];
+            state->last_input_updated_ts = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
+            return;
+        }
+    }
+
+    if (state->type == INPUT_DEVICE_QMP) {
+        state->buttons = 0;
+        memset(state->axis, 0, sizeof(state->axis));
+        state->last_input_updated_ts = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
+        return;
+    }
+
     int64_t now = qemu_clock_get_us(QEMU_CLOCK_REALTIME);
     if (ABS(now - state->last_input_updated_ts) <
         XEMU_INPUT_MIN_INPUT_UPDATE_INTERVAL_US) {
@@ -717,6 +879,8 @@ void xemu_input_bind(int index, ControllerState *state, int save)
                 SDL_GUIDToString(state->sdl_joystick_guid, guid_buf, sizeof(guid_buf));
             } else if (state->type == INPUT_DEVICE_SDL_KEYBOARD) {
                 snprintf(guid_buf, sizeof(guid_buf), "keyboard");
+            } else if (state->type == INPUT_DEVICE_QMP) {
+                snprintf(guid_buf, sizeof(guid_buf), "qmp");
             }
         }
         xemu_settings_set_string(port_index_to_settings_key_map[index], guid_buf);

@@ -69,6 +69,7 @@ if have_system
     'misc-i386',
     'tpm',
     'uefi',
+    'xemu-input',
   ]
 endif
 if have_system or have_tools

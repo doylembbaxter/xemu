@@ -63,6 +63,18 @@ void update_input(USBXIDGamepadState *s)
     assert(state);
     xemu_input_update_controller(state);
 
+    XemuQmpPadState qmp_pad;
+    if (xemu_input_qmp_get_state(s->device_index, &qmp_pad)) {
+        s->in_state.wButtons = qmp_pad.buttons;
+        memcpy(s->in_state.bAnalogButtons, qmp_pad.analog,
+               sizeof(s->in_state.bAnalogButtons));
+        s->in_state.sThumbLX = qmp_pad.axes[0];
+        s->in_state.sThumbLY = qmp_pad.axes[1];
+        s->in_state.sThumbRX = qmp_pad.axes[2];
+        s->in_state.sThumbRY = qmp_pad.axes[3];
+        return;
+    }
+
     const int button_map_analog[6][2] = {
         { GAMEPAD_A,     CONTROLLER_BUTTON_A     },
         { GAMEPAD_B,     CONTROLLER_BUTTON_B     },

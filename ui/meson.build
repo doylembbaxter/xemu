@@ -24,6 +24,7 @@ xemu_ss.add(files(
   'xemu-input.c',
   'xemu-monitor.c',
   'xemu-net.c',
+  'xemu-qmp-input.c',
   'xemu-settings.cc',
   'xemu-controllers.cc',
 
