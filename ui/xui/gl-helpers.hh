@@ -51,6 +51,13 @@ void RenderXmu(float frame_x, float frame_y, uint32_t primary_color,
                uint32_t secondary_color);
 void RenderFramebuffer(GLint tex, int width, int height, bool flip);
 void RenderFramebuffer(GLint tex, int width, int height, bool flip, float scale[2]);
-bool RenderFramebufferToPng(GLuint tex, bool flip, std::vector<uint8_t> &png, int max_width = 0, int max_height = 0);
+bool RenderFramebufferToPng(GLuint tex, bool flip, std::vector<uint8_t> &png, int max_width = 0, int max_height = 0, int *out_width = nullptr, int *out_height = nullptr);
 void SaveScreenshot(GLuint tex, bool flip);
 void ScaleDimensions(int src_width, int src_height, int max_width, int max_height, int *out_width, int *out_height);
+
+extern "C" bool xemu_render_framebuffer_to_png(GLuint tex, bool flip,
+                                               int max_width, int max_height,
+                                               uint8_t **out_data,
+                                               size_t *out_size,
+                                               int *out_width,
+                                               int *out_height);

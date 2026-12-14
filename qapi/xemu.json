@@ -1,0 +1,53 @@
+# -*- Mode: Python -*-
+# vim: filetype=python
+#
+##
+# =========================================
+# xemu-specific QMP commands
+# =========================================
+##
+
+##
+# @XemuScreendumpResult:
+#
+# Result returned by @xemu-screendump.
+#
+# @filename: Output PNG path written.
+#
+# @width: Encoded image width in pixels.
+#
+# @height: Encoded image height in pixels.
+#
+# @bytes: Encoded PNG size in bytes.
+#
+# Since: 10.2
+##
+{ 'struct': 'XemuScreendumpResult',
+  'data': { 'filename': 'str',
+            'width': 'int',
+            'height': 'int',
+            'bytes': 'int' } }
+
+##
+# @xemu-screendump:
+#
+# Capture the current NV2A framebuffer directly to a PNG file.
+#
+# @filename: Destination PNG path (written via temp file + rename).
+#
+# @format: Optional image format (currently only "png").
+#
+# @width: Optional max output width in pixels (keeps aspect ratio).
+#
+# @height: Optional max output height in pixels (keeps aspect ratio).
+#
+# Returns: @XemuScreendumpResult describing the written image.
+#
+# Since: 10.2
+##
+{ 'command': 'xemu-screendump',
+  'data': { 'filename': 'str',
+            '*format': 'str',
+            '*width': 'int',
+            '*height': 'int' },
+  'returns': 'XemuScreendumpResult' }

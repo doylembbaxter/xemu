@@ -44,6 +44,7 @@
 #include "system/system.h"
 #include "xui/xemu-hud.h"
 #include "xemu-input.h"
+#include "xemu-qmp-screendump.h"
 #include "xemu-settings.h"
 #include "xemu-snapshots.h"
 #include "xemu-version.h"
@@ -864,6 +865,7 @@ static void gl_render_frame(struct xemu_console *scon)
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
     xemu_snapshots_set_framebuffer_texture(tex, flip_required);
+    xemu_qmp_screendump_process(tex, flip_required);
     xemu_hud_set_framebuffer_texture(tex, flip_required);
 
     /* FIXME: Finer locking. Event handlers in segments of the code expect
@@ -1399,6 +1401,7 @@ int main(int argc, char **argv)
 #endif
 
     display_very_early_init(NULL);
+    xemu_qmp_screendump_init();
 
     qemu_sem_init(&display_init_sem, 0);
     qemu_sem_init(&display_shutdown_sem, 0);
@@ -1428,6 +1431,7 @@ int main(int argc, char **argv)
         poll_events(scon);
         gl_render_frame(scon);
     }
+    xemu_qmp_screendump_abort_pending();
     qemu_sem_post(&display_shutdown_sem);
     qemu_thread_join(&thread);
     display_finalize();

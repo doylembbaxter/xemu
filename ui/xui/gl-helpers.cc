@@ -975,20 +975,33 @@ void RenderFramebuffer(GLint tex, int width, int height, bool flip)
     RenderFramebuffer(tex, width, height, flip, scale);
 }
 
-bool RenderFramebufferToPng(GLuint tex, bool flip, std::vector<uint8_t> &png, int max_width, int max_height)
+bool RenderFramebufferToPng(GLuint tex, bool flip, std::vector<uint8_t> &png, int max_width, int max_height, int *out_width, int *out_height)
 {
-    int width, height;
+    int width = 0, height = 0;
+
+    if (tex == 0) {
+        return false;
+    }
+    if (!g_framebuffer_shader) {
+        g_framebuffer_shader = NewDecalShader(ShaderType::BlitGamma);
+    }
 
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
     glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
 
     width = height * GetDisplayAspectRatio(width, height);
 
     if (!max_width) max_width = width;
     if (!max_height) max_height = height;
     ScaleDimensions(width, height, max_width, max_height, &width, &height);
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
 
     std::vector<uint8_t> pixels;
     pixels.resize(width * height * 3);
@@ -1006,7 +1019,33 @@ bool RenderFramebufferToPng(GLuint tex, bool flip, std::vector<uint8_t> &png, in
     glReadPixels(0, 0, width, height, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
     fbo.Restore();
 
-    return fpng::fpng_encode_image_to_memory(pixels.data(), width, height, 3, png);
+    if (!fpng::fpng_encode_image_to_memory(pixels.data(), width, height, 3, png)) {
+        return false;
+    }
+    if (out_width) *out_width = width;
+    if (out_height) *out_height = height;
+    return true;
+}
+
+extern "C" bool xemu_render_framebuffer_to_png(GLuint tex, bool flip,
+                                               int max_width, int max_height,
+                                               uint8_t **out_data,
+                                               size_t *out_size,
+                                               int *out_width,
+                                               int *out_height)
+{
+    std::vector<uint8_t> png;
+    int w = 0, h = 0;
+    if (!RenderFramebufferToPng(tex, flip, png, max_width, max_height, &w, &h)) {
+        return false;
+    }
+    uint8_t *buf = (uint8_t *)g_malloc(png.size());
+    memcpy(buf, png.data(), png.size());
+    *out_data = buf;
+    *out_size = png.size();
+    if (out_width) *out_width = w;
+    if (out_height) *out_height = h;
+    return true;
 }
 
 void SaveScreenshot(GLuint tex, bool flip)
