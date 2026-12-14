@@ -600,9 +600,17 @@ static void handle_windowevent(SDL_Event *ev)
     }
 }
 
+static bool xemu_is_headless(void)
+{
+    return g_config.display.headless;
+}
+
 static void mouse_warp(DisplayChangeListener *dcl,
                        int x, int y, bool on)
 {
+    if (xemu_is_headless()) {
+        return;
+    }
     struct xemu_console *scon = container_of(dcl, struct xemu_console, dcl);
 
     if (!qemu_console_is_graphic(scon->dcl.con)) {
@@ -629,6 +637,9 @@ static void mouse_warp(DisplayChangeListener *dcl,
 static void mouse_define(DisplayChangeListener *dcl,
                              QEMUCursor *c)
 {
+    if (xemu_is_headless()) {
+        return;
+    }
 
     if (guest_sprite) {
         SDL_DestroyCursor(guest_sprite);
@@ -866,6 +877,21 @@ static void gl_render_frame(struct xemu_console *scon)
     glClear(GL_COLOR_BUFFER_BIT);
     xemu_snapshots_set_framebuffer_texture(tex, flip_required);
     xemu_qmp_screendump_process(tex, flip_required);
+
+    if (xemu_is_headless()) {
+        if (release_surface_texture) {
+            glDeleteTextures(1, &tex);
+        }
+        nv2a_release_framebuffer_surface();
+        glFlush();
+        ASSERT_NO_GL_ERROR();
+        qatomic_set(&rendering, false);
+#if DEBUG_XEMU_C
+        report_stats();
+#endif
+        return;
+    }
+
     xemu_hud_set_framebuffer_texture(tex, flip_required);
 
     /* FIXME: Finer locking. Event handlers in segments of the code expect
@@ -942,6 +968,21 @@ static void poll_events(struct xemu_console *scon)
     SDL_Event ev1, *ev = &ev1;
     bool allow_close = true;
 
+    if (xemu_is_headless()) {
+        while (SDL_PollEvent(ev)) {
+            if (ev->type == SDL_EVENT_QUIT) {
+                xemu_main_loop_lock();
+                shutdown_action = SHUTDOWN_ACTION_POWEROFF;
+                qemu_system_shutdown_request(SHUTDOWN_CAUSE_HOST_UI);
+                xemu_main_loop_unlock();
+            }
+        }
+        xemu_main_loop_lock();
+        xemu_input_update_controllers();
+        xemu_main_loop_unlock();
+        return;
+    }
+
     int kbd = 0, mouse = 0;
     xemu_hud_should_capture_kbd_mouse(&kbd, &mouse);
 
@@ -1001,14 +1042,31 @@ static void poll_events(struct xemu_console *scon)
 
 static void display_very_early_init(DisplayOptions *o)
 {
+    bool headless = xemu_is_headless();
+
+    if (headless) {
+        SDL_SetHint(SDL_HINT_AUDIO_DRIVER, "dummy");
+#ifdef __APPLE__
+        SDL_SetHint(SDL_HINT_MAC_BACKGROUND_APP, "1");
+#endif
+    }
+
 #ifdef __linux__
-    /* SDL3 falls back to XWayland on compositors without fifo-v1 [1],
-     * breaking HiDPI. Swap may block when occluded, but the BQL is released
-     * before swap so emulation is unaffected.
-     *
-     * [1] https://github.com/libsdl-org/SDL/pull/9383
-     */
-    SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+    if (headless) {
+        if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY")) {
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "offscreen");
+        } else {
+            SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11,offscreen");
+        }
+    } else {
+        /* SDL3 falls back to XWayland on compositors without fifo-v1 [1],
+         * breaking HiDPI. Swap may block when occluded, but the BQL is released
+         * before swap so emulation is unaffected.
+         *
+         * [1] https://github.com/libsdl-org/SDL/pull/9383
+         */
+        SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
+    }
 #endif
 
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -1076,7 +1134,9 @@ static void display_very_early_init(DisplayOptions *o)
         window_height = min_window_height;
     }
 
-    SDL_WindowFlags window_flags = (SDL_WindowFlags)(SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    SDL_WindowFlags window_flags = headless
+        ? (SDL_WindowFlags)(SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN)
+        : (SDL_WindowFlags)(SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
 
     // Create main window
     m_window = SDL_CreateWindow(
@@ -1088,12 +1148,14 @@ static void display_very_early_init(DisplayOptions *o)
         exit(1);
     }
     g_free(title);
-    SDL_SetWindowMinimumSize(m_window, min_window_width, min_window_height);
+    if (!headless) {
+        SDL_SetWindowMinimumSize(m_window, min_window_width, min_window_height);
 
-    const SDL_DisplayMode *disp_mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(m_window));
-    if (disp_mode && (disp_mode->w < window_width || disp_mode->h < window_height)) {
-        SDL_SetWindowSize(m_window, min_window_width, min_window_height);
-        SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        const SDL_DisplayMode *disp_mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(m_window));
+        if (disp_mode && (disp_mode->w < window_width || disp_mode->h < window_height)) {
+            SDL_SetWindowSize(m_window, min_window_width, min_window_height);
+            SDL_SetWindowPosition(m_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        }
     }
 
     m_context = SDL_GL_CreateContext(m_window);
@@ -1105,28 +1167,33 @@ static void display_very_early_init(DisplayOptions *o)
     }
 
     if (m_context == NULL) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
-            "Unable to create OpenGL context",
-            "Unable to create OpenGL context. This usually means the\r\n"
-            "graphics device on this system does not support OpenGL 4.0.\r\n"
-            "\r\n"
-            "xemu cannot continue and will now exit.",
-            m_window);
+        fprintf(stderr, "Unable to create OpenGL 4.0 context.\n");
+        if (!headless) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
+                "Unable to create OpenGL context",
+                "Unable to create OpenGL context. This usually means the\r\n"
+                "graphics device on this system does not support OpenGL 4.0.\r\n"
+                "\r\n"
+                "xemu cannot continue and will now exit.",
+                m_window);
+        }
         SDL_DestroyWindow(m_window);
         SDL_Quit();
         exit(1);
     }
 
-    int width, height, channels = 0;
-    stbi_set_flip_vertically_on_load(0);
-    unsigned char *icon_data = stbi_load_from_memory(xemu_64x64_data, xemu_64x64_size, &width, &height, &channels, 4);
-    if (icon_data) {
-        SDL_Surface *icon = SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_RGBA32, icon_data, width*4);
-        if (icon) {
-            SDL_SetWindowIcon(m_window, icon);
+    if (!headless) {
+        int width, height, channels = 0;
+        stbi_set_flip_vertically_on_load(0);
+        unsigned char *icon_data = stbi_load_from_memory(xemu_64x64_data, xemu_64x64_size, &width, &height, &channels, 4);
+        if (icon_data) {
+            SDL_Surface *icon = SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_RGBA32, icon_data, width*4);
+            if (icon) {
+                SDL_SetWindowIcon(m_window, icon);
+            }
+            // Note: Retaining the memory allocated by stbi_load. It's used in place
+            // by the SDL surface.
         }
-        // Note: Retaining the memory allocated by stbi_load. It's used in place
-        // by the SDL surface.
     }
 
     fprintf(stderr, "CPU: %s\n", xemu_get_cpu_info());
@@ -1147,6 +1214,11 @@ static void display_early_init(DisplayOptions *o)
     display_opengl = 1;
 
     SDL_GL_MakeCurrent(m_window, m_context);
+    if (xemu_is_headless()) {
+        SDL_GL_SetSwapInterval(0);
+        xemu_hud_init_headless();
+        return;
+    }
     SDL_GL_SetSwapInterval(g_config.display.window.vsync ? 1 : 0);
 #ifdef _WIN32
     win32_dxgi_present_init(m_window);
@@ -1170,8 +1242,12 @@ static void display_init(DisplayState *ds, DisplayOptions *o)
     assert(o->type == DISPLAY_TYPE_XEMU);
     SDL_GL_MakeCurrent(m_window, m_context);
 
-    gui_fullscreen = o->has_full_screen && o->full_screen;
-    gui_fullscreen |= g_config.display.window.fullscreen_on_startup;
+    if (xemu_is_headless()) {
+        gui_fullscreen = 0;
+    } else {
+        gui_fullscreen = o->has_full_screen && o->full_screen;
+        gui_fullscreen |= g_config.display.window.fullscreen_on_startup;
+    }
 
     num_outputs = 1;
     scon_list = g_new0(struct xemu_console, num_outputs);
@@ -1205,15 +1281,17 @@ static void display_init(DisplayState *ds, DisplayOptions *o)
     scon_list[0].real_window = m_window;
     scon_list[0].winctx = m_context;
 
-    mouse_mode_notifier.notify = mouse_mode_change;
-    qemu_add_mouse_mode_change_notifier(&mouse_mode_notifier);
+    if (!xemu_is_headless()) {
+        mouse_mode_notifier.notify = mouse_mode_change;
+        qemu_add_mouse_mode_change_notifier(&mouse_mode_notifier);
 
-    sdl_cursor_hidden = SDL_CreateCursor(&data, &data, 8, 1, 0, 0);
-    sdl_cursor_normal = SDL_GetCursor();
+        sdl_cursor_hidden = SDL_CreateCursor(&data, &data, 8, 1, 0, 0);
+        sdl_cursor_normal = SDL_GetCursor();
 
-    // SDL_PollEvent may block during main window resize or drag operations.
-    // Register event watch to handle rendering during these operations.
-    SDL_AddEventWatch(event_watch_callback, &scon_list[0]);
+        // SDL_PollEvent may block during main window resize or drag operations.
+        // Register event watch to handle rendering during these operations.
+        SDL_AddEventWatch(event_watch_callback, &scon_list[0]);
+    }
 
     if (use_vblank_timer_thread) {
         qemu_thread_create(&vblank_thread, "vblank-timer", vblank_timer_thread,
@@ -1234,10 +1312,12 @@ static void display_finalize(void)
         qemu_thread_join(&vblank_thread);
     }
 
-    SDL_RemoveEventWatch(event_watch_callback, &scon_list[0]);
+    if (!xemu_is_headless()) {
+        SDL_RemoveEventWatch(event_watch_callback, &scon_list[0]);
 #ifdef _WIN32
-    win32_dxgi_present_cleanup();
+        win32_dxgi_present_cleanup();
 #endif
+    }
     SDL_GL_MakeCurrent(NULL, NULL);
     SDL_GL_DestroyContext(m_context);
     SDL_DestroyWindow(m_window);
@@ -1372,6 +1452,7 @@ int main(int argc, char **argv)
     gArgc = argc;
     gArgv = argv;
 
+    bool cli_headless = false;
     for (int i = 1; i < argc; i++) {
         if (argv[i] && strcmp(argv[i], "-config_path") == 0) {
             argv[i] = NULL;
@@ -1379,20 +1460,30 @@ int main(int argc, char **argv)
                 xemu_settings_set_path(argv[i+1]);
                 argv[i+1] = NULL;
             }
-            break;
+        } else if (argv[i] && (strcmp(argv[i], "-headless") == 0 ||
+                               strcmp(argv[i], "--headless") == 0)) {
+            cli_headless = true;
+            argv[i] = NULL;
         }
     }
 
     if (!xemu_settings_load()) {
         const char *err_msg = xemu_settings_get_error_message();
         fprintf(stderr, "%s", err_msg);
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
-            "Failed to load xemu config file", err_msg,
-            m_window);
+        if (!cli_headless) {
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,
+                "Failed to load xemu config file", err_msg,
+                m_window);
+        }
         SDL_Quit();
         exit(1);
     }
-    atexit(xemu_settings_save);
+    if (cli_headless) {
+        g_config.display.headless = true;
+    }
+    if (!g_config.display.headless) {
+        atexit(xemu_settings_save);
+    }
 
 #ifdef _WIN32
     if (g_config.display.setup_nvidia_profile) {
@@ -1430,6 +1521,9 @@ int main(int argc, char **argv)
     while (!qatomic_read(&qemu_exiting)) {
         poll_events(scon);
         gl_render_frame(scon);
+        if (xemu_is_headless()) {
+            SDL_Delay(8);
+        }
     }
     xemu_qmp_screendump_abort_pending();
     qemu_sem_post(&display_shutdown_sem);
